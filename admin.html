@@ -39,6 +39,7 @@ table{width:100%;border-collapse:collapse}
 .seg button.on{background:var(--acc);color:#fff}
 .chip{display:inline-block;background:var(--acc2);color:var(--acc);border-radius:8px;padding:2px 8px;margin:1px 4px 1px 0;font-weight:700;font-size:12px;letter-spacing:.06em}
 .hide{display:none}
+.pd{width:20px;height:20px;cursor:pointer;accent-color:var(--acc)}
 .chk{display:inline-flex;align-items:center;gap:6px;font-weight:600;color:var(--acc);cursor:pointer;font-size:14px}
 .sc{display:inline-flex;align-items:center;gap:4px;background:var(--acc2);color:var(--acc);border-radius:999px;padding:3px 4px 3px 5px;font-weight:700;font-size:13px;margin:2px 4px 2px 0}
 .sc b{background:var(--acc);color:#fff;border-radius:50%;width:18px;height:18px;display:grid;place-items:center;font-size:11px}
@@ -102,7 +103,7 @@ table{width:100%;border-collapse:collapse}
   </div>
 </div>
 
-<script src="menu.js?v=20261124a"></script>
+<script src="menu.js?v=20261126a"></script>
 <script>
 const pass = 'azertyuiop'; // accès direct, sans écran de connexion
 let orders = [], open = true;
@@ -128,7 +129,8 @@ const COLS = {
   payment: {t:'Paiement', key:o=>idx(MENU.payments,o.payment), show:o=>esc(o.payment||'?')},
   note:    {t:'Remarque', key:o=>(o.note||'').toLowerCase(), show:o=>esc(o.note||'')},
   qty:     {t:'Qté',      key:o=>o.qty, show:o=>'× '+o.qty, cls:'num'},
-  price:   {t:'Prix',     key:o=>o.price, show:o=>eur(o.price), cls:'pr'}
+  price:   {t:'Prix',     key:o=>o.price, show:o=>eur(o.price), cls:'pr'},
+  paid:    {t:'Payé',     key:o=>o.paid?1:0, show:o=>'<input type="checkbox" class="pd" data-pay="'+esc(o.id)+'"'+(o.paid?' checked':'')+'>', cls:'num'}
 };
 // ordre de tri "logique" : plat → viande → sauces → frites → paiement → trigramme
 const NAT_DETAIL  = ['dish','meats','sauces','fries','drink','payment','name','note'];
@@ -153,7 +155,7 @@ function makeSpec(cols, nat){
 function rows(){
   const hasNote = orders.some(o=>o.note);
   if(!grouped){
-    const cols = ['name','dish','meats','sauces','fries','drink','payment'].concat(hasNote?['note']:[],['price']);
+    const cols = ['name','dish','meats','sauces','fries','drink','payment'].concat(hasNote?['note']:[],['price','paid']);
     const {valid, spec} = makeSpec(cols, NAT_DETAIL);
     const list = orders.map(o=>Object.assign({},o,{price:orderPrice(o)})).sort((a,b)=>cmp(a,b,spec));
     return {list, cols, spec, valid};
@@ -201,6 +203,12 @@ function render(){
       else sorts = [{k,dir:1}];
       render();
     });
+    document.querySelectorAll('#tbl [data-pay]').forEach(c=>c.onchange=async()=>{
+      const o = orders.find(x=>x.id===c.dataset.pay); if(!o) return;
+      const v = c.checked; o.paid = v; render();
+      try{ await rpc('admin_set_paid',{p_pass:pass,p_id:o.id,p_paid:v}); }
+      catch(e){ o.paid = !v; render(); await confirmBox('Échec','Impossible d\'enregistrer le paiement, réessaie.','OK',{info:true}); }
+    });
     document.querySelectorAll('#tbl [data-edit]').forEach(b=>b.onclick=()=>editOrder(orders.find(o=>o.id===b.dataset.edit)));
     document.querySelectorAll('#tbl [data-del]').forEach(b=>b.onclick=async()=>{
       const who = (orders.find(o=>o.id===b.dataset.del)||{}).name;
@@ -221,12 +229,13 @@ function render(){
 
   // ---- totaux ----
   if(!orders.length){ $('totals').innerHTML = '<p class="hint" style="margin:0">—</p>'; return; }
-  const pay = {}; let total = 0;
-  orders.forEach(o=>{ const k=o.payment||'Non précisé'; pay[k]=pay[k]||{n:0,t:0}; pay[k].n++; pay[k].t+=orderPrice(o); total+=orderPrice(o); });
+  const pay = {}; let total = 0, paidSum = 0;
+  orders.forEach(o=>{ const k=o.payment||'Non précisé', pr=orderPrice(o); pay[k]=pay[k]||{n:0,t:0,p:0}; pay[k].n++; pay[k].t+=pr; total+=pr; if(o.paid){ pay[k].p+=pr; paidSum+=pr; } });
   const pk = Object.keys(pay).sort((a,b)=>idx(MENU.payments,a)-idx(MENU.payments,b));
   $('totals').innerHTML = '<table class="sum">'
-    + pk.map(k=>'<tr><td>'+esc(k)+' · '+pay[k].n+' commande(s)</td><td>'+eur(pay[k].t)+'</td></tr>').join('')
-    + '<tr><td><b>Total général</b></td><td>'+eur(total)+'</td></tr></table>';
+    + pk.map(k=>'<tr><td>'+esc(k)+' · '+pay[k].n+' commande(s)'+(pay[k].p?' <span class="hint">(déjà payé '+eur(pay[k].p)+' sur '+eur(pay[k].t)+')</span>':'')+'</td><td>'+eur(pay[k].t-pay[k].p)+'</td></tr>').join('')
+    + (paidSum?'<tr><td class="hint">Total des commandes</td><td class="hint">'+eur(total)+'</td></tr><tr><td class="hint">Déjà payé</td><td class="hint">− '+eur(paidSum)+'</td></tr>':'')
+    + '<tr><td><b>'+(paidSum?'Reste à encaisser':'Total général')+'</b></td><td>'+eur(total-paidSum)+'</td></tr></table>';
 }
 
 // ---- Modification d'une commande ----
@@ -313,9 +322,10 @@ $('copy').onclick = async ()=>{
   const meal = o => [(dishOf(o.dish)||{name:o.dish}).name, meatsText(o.meats), (o.sauces&&o.sauces.length)?'sauce '+o.sauces.join(' + '):'sans sauce', o.fries?'avec frites':'sans frites', o.note?'('+o.note+')':null].filter(Boolean).join(', ');
   const dr = {}; orders.filter(o=>o.drink).forEach(o=>{ dr[o.drink]=(dr[o.drink]||0)+1; });
   const total = orders.reduce((s,o)=>s+orderPrice(o),0);
+  const paid = orders.reduce((s,o)=>s+(o.paid?orderPrice(o):0),0);
   const txt = 'Commande ('+orders.length+')\n'+list.map(o=>o.qty+' x '+meal(o)).join('\n')
     +'\n\nBoissons :\n'+(Object.keys(dr).length?Object.entries(dr).map(([k,n])=>n+' x '+k).join('\n'):'aucune')
-    +'\n\nDétail :\n'+orders.map(o=>'- '+o.name+' : '+meal(o)+(o.drink?', '+o.drink:'')+' ['+eur(orderPrice(o))+', '+(o.payment||'?')+']').join('\n')+'\nTotal : '+eur(total);
+    +'\n\nDétail :\n'+orders.map(o=>'- '+o.name+' : '+meal(o)+(o.drink?', '+o.drink:'')+' ['+eur(orderPrice(o))+', '+(o.payment||'?')+(o.paid?', payé':'')+']').join('\n')+'\nTotal : '+eur(total)+(paid?' (reste '+eur(total-paid)+')':'');
   try{ await navigator.clipboard.writeText(txt); $('copied').classList.remove('hide'); setTimeout(()=>$('copied').classList.add('hide'),1800); }catch(e){}
 };
 load(); loadStatus();
